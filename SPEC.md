@@ -17,7 +17,7 @@ Tests in `tests/` are the verifiers. Do not edit them. If one looks wrong, repor
 ## manifest
 - name "Highlight Summarizer", version 1.0.0, minimum_chrome_version "116"
 - permissions exactly: storage, contextMenus, activeTab, scripting
-- host_permissions exactly: https://api.openai.com/*, https://api.deepseek.com/*
+- host_permissions exactly: https://api.openai.com/*, https://api.deepseek.com/*, https://chatgpt.com/*, https://chat.deepseek.com/*
 - content_scripts: content.js on http://*/* and https://*/* (top frame only, document_idle);
   filler.js on https://chatgpt.com/* and https://chat.deepseek.com/*
 - action (click opens options page), options_ui open_in_tab, command `summarize-selection` suggested Alt+Shift+S
@@ -38,7 +38,7 @@ Tests in `tests/` are the verifiers. Do not edit them. If one looks wrong, repor
 - Port `summarize`: content posts `{text}`; worker replies
   `{type:'start',label,truncated}`, `{type:'chunk',text}`, `{type:'done'}`, `{type:'opened',label}` (account mode), `{type:'error',message,needsSettings}`.
   On port disconnect abort the fetch. Decode the stream with TextDecoder `{stream:true}`. A stream that ends with no text is an error. Ignore ports not from this extension.
-- Account mode: `chrome.windows.create({type:'popup',url:chatUrl,width:520,height:760})`, then save `{prompt, expires: now+10min}` in `chrome.storage.session` under `pending:<tabId>`.
+- Account mode (1.1.0): reuse an open tab of the provider (the one used last, else most recently accessed; same incognito state; not /share/, /codex or /gpts pages), else `chrome.tabs.create`. Save `{id, prompt, expires: now+10min}` in `chrome.storage.session` under `pending:<tabId>`; tell a reused tab `{type:'fill-now'}`, injecting filler.js if nobody answers. An unsent prompt of ours is replaced; any other draft is left alone.
 - Messages: `{type:'get-pending'}` returns the entry for sender.tab.id only (and only if not expired); `{type:'pending-done'}` deletes it. `{type:'open-options'}` opens options. Delete pending on tab close.
 - Context menu "Summarize selection" (contexts: selection) and the command send the tab `{type:'summarize', text?}` (menu passes info.selectionText as fallback for iframes). If no content script answers, inject content.js with chrome.scripting and send again. Fail silently on pages where Chrome forbids it.
 
