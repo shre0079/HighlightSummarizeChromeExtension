@@ -3,7 +3,7 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import https from 'node:https';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, cpSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,12 +14,12 @@ const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT || 'p
 const EXT = fileURLToPath(new URL('../extension', import.meta.url));
 const SHOTS = fileURLToPath(new URL('../shots', import.meta.url));
 const ARTICLE = 'The Ganges is a river that flows through India and Bangladesh. It rises in the Himalayas and supports hundreds of millions of people along its banks.';
-let server, ctx, page, sw, extId, requests = [], aborted = 0, reply;
+let server, at, ctx, page, sw, extId, requests = [], aborted = 0, reply;
 
 const article = `<!doctype html><title>Article</title><body style="font:18px/1.6 Georgia;max-width:640px;margin:60px auto"><h1>Rivers</h1><p id=p>${ARTICLE}</p><p id=s>tiny</p><textarea id=ta rows=4 cols=60>${ARTICLE}</textarea><iframe srcdoc="<p id=f>${ARTICLE}</p>"></iframe>`;
 const editorJs = buildSync({ entryPoints: [fileURLToPath(new URL('./fake-editor.js', import.meta.url))], bundle: true, format: 'iife', write: false }).outputFiles[0].text.replaceAll('</script', '<\\/script');
 // Like the real site: a plain textarea first, replaced by the ProseMirror editor once scripts are ready.
-let mountDelay = 600;
+let mountDelay = 600, pageDelay = 0;
 const gpt = () => `<!doctype html><title>Fake ChatGPT</title><body><textarea id="ssr"></textarea><script>${editorJs}</script><script>setTimeout(window.mountEditor, ${mountDelay})</script>`;
 const ds = `<!doctype html><title>Fake DeepSeek</title><body><form onsubmit="window.sent=1;return false"><textarea style="width:400px;height:100px" oninput="window.inputs=(window.inputs||0)+1"></textarea><button>Send</button></form><script>window.sent=0</script>`;
 const sse = (t) => `data: ${JSON.stringify({ choices: [{ delta: { content: t } }] })}\n\n`;
@@ -41,10 +41,11 @@ before(async () => {
     res.setHeader('content-type', 'text/html; charset=utf-8');
     // A strict CSP, like the real sites have.
     if (host === 'article.test') res.setHeader('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'; frame-src *");
-    res.end(host === 'chatgpt.com' ? gpt() : host === 'chat.deepseek.com' ? ds : article);
+    const html = host === 'chatgpt.com' ? gpt() : host === 'chat.deepseek.com' ? ds : article;
+    if (host === 'chatgpt.com' && pageDelay) setTimeout(() => res.end(html), pageDelay); else res.end(html);
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const at = `127.0.0.1:${server.address().port}`;
+  at = `127.0.0.1:${server.address().port}`;
   ctx = await chromium.launchPersistentContext(join(dir, 'profile'), {
     channel: 'chromium', headless: true, viewport: { width: 1000, height: 720 },
     args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, `--host-resolver-rules=MAP * ${at}`, '--ignore-certificate-errors', '--no-proxy-server'],
@@ -61,7 +62,7 @@ const api = (o = {}) => ({ mode: 'api', provider: 'chatgpt', keys: { chatgpt: 's
 beforeEach(async () => {
   for (const p of ctx.pages().slice(1)) await p.close();
   page = ctx.pages()[0] || await ctx.newPage();
-  mountDelay = 600; requests = []; aborted = 0; reply = ok('A river ', 'summary.');
+  mountDelay = 600; pageDelay = 0; requests = []; aborted = 0; reply = ok('A river ', 'summary.');
   await page.goto('https://article.test/');
   await page.waitForTimeout(200);
 });
@@ -223,4 +224,222 @@ test('dark mode panel', async () => {
   await page.emulateMedia({ colorScheme: 'dark' });
   await set(api()); await select(); await btn().click(); await page.locator('#hs-copy:enabled').waitFor();
   await page.screenshot({ path: join(SHOTS, '6-dark.png') }); await page.emulateMedia({ colorScheme: 'light' });
+});
+
+// ---- Reusing the chat tab that is already open ----
+const editorText = () => (window.view ? window.view.state.doc.textBetween(0, window.view.state.doc.content.size, '\n') : document.querySelector('textarea')?.value || '');
+const readIn = (p) => p.evaluate(editorText);
+const has = (p, needle) => p.waitForFunction(`(${editorText})().includes(${JSON.stringify(needle)})`, null, { timeout: 10000 });
+async function chatTab(url = 'https://chatgpt.com/') {
+  const t = await ctx.newPage(); await t.goto(url);
+  await t.waitForSelector(url.includes('deepseek') ? 'textarea' : '#prompt-textarea');
+  await t.evaluate(() => { window.marker = 1; });
+  return t;
+}
+async function summarize(text) {
+  await page.bringToFront();
+  await page.mouse.click(5, 5);
+  await page.evaluate((t) => { document.querySelector('#p').textContent = t; const r = document.createRange(); r.selectNodeContents(document.querySelector('#p')); getSelection().removeAllRanges(); getSelection().addRange(r); }, text);
+  await page.keyboard.press('Shift');
+  await btn().click();
+}
+const FIRST = 'First highlighted passage about mountain rivers.', SECOND = 'Second highlighted passage about desert dunes.';
+const isActive = (needle) => sw.evaluate(async (n) => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.url?.startsWith(n), needle);
+
+test('with no chat tab open, a normal tab opens in the same window, not a popup', async () => {
+  await set({ mode: 'account', provider: 'chatgpt' });
+  const [tab] = await Promise.all([ctx.waitForEvent('page'), summarize(FIRST)]);
+  await has(tab, FIRST);
+  const wins = await sw.evaluate(async () => (await chrome.windows.getAll()).map((w) => w.type));
+  assert.deepEqual(wins, ['normal']);
+});
+
+for (const [provider, url] of [['chatgpt', 'https://chatgpt.com/c/abc'], ['deepseek', 'https://chat.deepseek.com/a/chat/s/abc']])
+  test(`an open ${provider} chat is reused: no new tab, no reload, brought to the front`, async () => {
+    await set({ mode: 'account', provider });
+    const tab = await chatTab(url); const count = ctx.pages().length;
+    await summarize(FIRST); await has(tab, FIRST);
+    assert.equal(ctx.pages().length, count);
+    assert.equal(await tab.evaluate(() => window.marker), 1); assert.equal(tab.url(), url);
+    assert.equal(await isActive(url), true);
+    assert.equal(await tab.evaluate(() => window.sent), 0);
+  });
+
+test('after sending, the next highlight goes into the same chat', async () => {
+  await set({ mode: 'account', provider: 'chatgpt' });
+  const [tab] = await Promise.all([ctx.waitForEvent('page'), summarize(FIRST)]);
+  await has(tab, FIRST); await tab.locator('#prompt-textarea').press('Enter');
+  const count = ctx.pages().length;
+  await summarize(SECOND); await has(tab, SECOND);
+  assert.equal(ctx.pages().length, count); assert.ok(!(await readIn(tab)).includes(FIRST));
+});
+
+test('an unsent prompt from last time is replaced, not stacked', async () => {
+  await set({ mode: 'account', provider: 'chatgpt' });
+  const tab = await chatTab();
+  await summarize(FIRST); await has(tab, FIRST);
+  await summarize(SECOND); await has(tab, SECOND);
+  await tab.waitForTimeout(1500);
+  const t = await readIn(tab);
+  assert.ok(!t.includes(FIRST), t); assert.equal(t.split(SECOND).length, 2); assert.equal(await tab.evaluate(() => window.sent), 0);
+});
+
+for (const edited of [false, true])
+  test(edited ? 'a prompt the user added to is not overwritten' : "the user's own draft is not overwritten", async () => {
+    await set({ mode: 'account', provider: 'chatgpt' });
+    const tab = await chatTab();
+    if (edited) { await summarize(FIRST); await has(tab, FIRST); }
+    await tab.bringToFront(); await tab.locator('#prompt-textarea').click(); await tab.keyboard.press('Control+End'); await tab.keyboard.type(' MY OWN WORDS');
+    await summarize(SECOND);
+    await tab.locator('#hs-fill-help').waitFor({ state: 'attached', timeout: 10000 });
+    const t = await readIn(tab); assert.ok(t.includes('MY OWN WORDS') && !t.includes(SECOND), t);
+  });
+
+test('with several chat tabs, the one used last time wins', async () => {
+  await set({ mode: 'account', provider: 'chatgpt' });
+  const a = await chatTab('https://chatgpt.com/c/a');
+  await summarize(FIRST); await has(a, FIRST); await a.locator('#prompt-textarea').press('Enter');
+  const b = await chatTab('https://chatgpt.com/c/b');
+  await summarize(SECOND); await has(a, SECOND);
+  assert.equal(await readIn(b), '');
+});
+
+test('shared-chat pages and the other provider are not reused', async () => {
+  await set({ mode: 'account', provider: 'chatgpt' });
+  const share = await ctx.newPage(); await share.goto('https://chatgpt.com/share/xyz');
+  const other = await chatTab('https://chat.deepseek.com/');
+  const [tab] = await Promise.all([ctx.waitForEvent('page'), summarize(FIRST)]);
+  await has(tab, FIRST);
+  assert.equal(await readIn(other), ''); assert.ok(!(await readIn(share)).includes(FIRST));
+});
+
+test('a chat tab that was open before install still gets filled', async () => {
+  // A copy of the extension that never auto-runs filler.js, like a tab opened before installing.
+  const dir = mkdtempSync(join(tmpdir(), 'hs-late-'));
+  cpSync(EXT, join(dir, 'ext'), { recursive: true });
+  const m = JSON.parse(readFileSync(join(dir, 'ext/manifest.json'), 'utf8'));
+  m.content_scripts = m.content_scripts.filter((c) => !c.js.includes('filler.js'));
+  writeFileSync(join(dir, 'ext/manifest.json'), JSON.stringify(m));
+  const saved = { ctx, page, sw };
+  ctx = await chromium.launchPersistentContext(join(dir, 'profile'), { channel: 'chromium', headless: true,
+    args: [`--disable-extensions-except=${join(dir, 'ext')}`, `--load-extension=${join(dir, 'ext')}`, `--host-resolver-rules=MAP * ${at}`, '--ignore-certificate-errors', '--no-proxy-server'] });
+  try {
+    sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
+    await set({ mode: 'account', provider: 'chatgpt' });
+    const tab = await chatTab(); page = await ctx.newPage(); await page.goto('https://article.test/'); await page.waitForTimeout(300);
+    const count = ctx.pages().length;
+    await summarize(FIRST); await has(tab, FIRST);
+    assert.equal(ctx.pages().length, count);
+  } finally {
+    await ctx.close(); ({ ctx, page, sw } = saved);
+  }
+});
+
+// ---- Problems found in review ----
+const draftThenHighlight = async () => {
+  await set({ mode: 'account', provider: 'chatgpt' });
+  const tab = await chatTab();
+  await tab.locator('#prompt-textarea').click(); await tab.keyboard.type('MY DRAFT');
+  await summarize(FIRST);
+  await tab.locator('#hs-fill-help').waitFor({ state: 'attached' });
+  return tab;
+};
+
+test('text typed in a dialog on the chat page is never touched', async () => {
+  await set({ mode: 'account', provider: 'chatgpt' });
+  const tab = await chatTab();
+  await summarize(FIRST); await has(tab, FIRST);
+  await tab.evaluate(() => { const d = document.createElement('dialog'); d.innerHTML = '<textarea id=notes></textarea>'; document.body.append(d); d.showModal(); });
+  await tab.locator('#notes').fill('SECRET NOTES'); await tab.locator('#notes').focus();
+  await summarize(SECOND); await tab.waitForTimeout(2500);
+  assert.equal(await tab.locator('#notes').inputValue(), 'SECRET NOTES');
+});
+
+const TAIL = 'Deltas form where a slow river meets the sea and drops the fine silt it has carried for thousands of kilometres, building new land one flood season after another.';
+test('a longer highlight with the same ending replaces the unsent one', async () => {
+  await set({ mode: 'account', provider: 'chatgpt' });
+  const tab = await chatTab();
+  await summarize(TAIL); await has(tab, TAIL);
+  await summarize('Glaciers feed the headwaters. ' + TAIL); await has(tab, 'Glaciers feed');
+});
+
+test('a changed summary length replaces the unsent prompt', async () => {
+  await set({ mode: 'account', provider: 'chatgpt' });
+  const tab = await chatTab();
+  await summarize(TAIL); await has(tab, TAIL);
+  await set({ mode: 'account', provider: 'chatgpt', length: 'bullets' });
+  await page.bringToFront(); await page.keyboard.press('Escape');
+  await summarize(TAIL); await has(tab, 'bullet points');
+});
+
+test('a second highlight while the chat tab is still loading works', async () => {
+  await set({ mode: 'account', provider: 'chatgpt' });
+  pageDelay = 3000;
+  const opened = ctx.waitForEvent('page');
+  await summarize(FIRST); await page.waitForTimeout(700);
+  const count = ctx.pages().length;
+  await summarize(SECOND);
+  const tab = await opened; await has(tab, SECOND);
+  assert.ok(ctx.pages().length <= Math.max(count, 2));
+  assert.doesNotMatch(await body().textContent(), /wrong/i);
+});
+
+test('highlighting while the chat tab reloads does not lose the text', async () => {
+  await set({ mode: 'account', provider: 'chatgpt' });
+  const tab = await chatTab();
+  pageDelay = 2500;
+  const reloaded = tab.reload(); await page.waitForTimeout(300);
+  await summarize(SECOND); await reloaded;
+  await tab.waitForTimeout(1500);
+  await has(tab, SECOND);
+});
+
+test('once a draft blocks filling, the prompt never jumps in later', async () => {
+  const tab = await draftThenHighlight();
+  await tab.bringToFront(); await tab.locator('#prompt-textarea').focus(); await tab.keyboard.press('Control+a'); await tab.keyboard.press('Backspace');
+  await tab.waitForTimeout(2500);
+  assert.equal((await readIn(tab)).trim(), '');
+  await tab.reload(); await tab.waitForTimeout(3000);
+  assert.equal((await readIn(tab)).trim(), '');
+});
+
+test('Dismiss really cancels the waiting prompt', async () => {
+  await set({ mode: 'account', provider: 'chatgpt' });
+  mountDelay = 600000;
+  const [tab] = await Promise.all([ctx.waitForEvent('page'), summarize(FIRST)]);
+  await tab.locator('#hs-fill-help button', { hasText: 'Dismiss' }).click({ timeout: 25000 });
+  mountDelay = 600; await tab.reload(); await tab.waitForTimeout(3000);
+  assert.equal((await readIn(tab)).trim(), '');
+});
+
+test('a DeepSeek "edit message" box is left alone', async () => {
+  await set({ mode: 'account', provider: 'deepseek' });
+  const tab = await chatTab('https://chat.deepseek.com/');
+  await summarize(FIRST); await has(tab, FIRST);
+  await tab.waitForTimeout(500);
+  await tab.evaluate(() => { const box = document.querySelector('textarea'); const edit = document.createElement('textarea'); edit.id = 'edit'; edit.value = box.value; box.value = ''; document.body.prepend(edit); });
+  await summarize(SECOND);
+  await tab.waitForFunction((n) => document.querySelector('form textarea').value.includes(n), SECOND);
+  assert.ok((await tab.locator('#edit').inputValue()).includes(FIRST));
+});
+
+test('pages on the chat sites that are not chats are not reused', async () => {
+  await set({ mode: 'account', provider: 'chatgpt' });
+  const other = await chatTab('https://chatgpt.com/codex');
+  const [tab] = await Promise.all([ctx.waitForEvent('page'), summarize(FIRST)]);
+  await has(tab, FIRST); assert.equal((await readIn(other)).trim(), '');
+});
+
+test('a chat tab with an unfamiliar address is still reused, and the panel says so', async () => {
+  await set({ mode: 'account', provider: 'chatgpt' });
+  const tab = await chatTab('https://chatgpt.com/work/thread/abc'); const count = ctx.pages().length;
+  await summarize(FIRST); await has(tab, FIRST);
+  assert.equal(ctx.pages().length, count);
+  await page.waitForFunction(() => /your open ChatGPT tab/.test(document.querySelector('#hs-host').shadowRoot.querySelector('#hs-body').textContent));
+});
+
+test('the panel says when no open tab was found', async () => {
+  await set({ mode: 'account', provider: 'chatgpt' });
+  await Promise.all([ctx.waitForEvent('page'), summarize(FIRST)]);
+  await page.waitForFunction(() => /No open ChatGPT tab/.test(document.querySelector('#hs-host').shadowRoot.querySelector('#hs-body').textContent));
 });

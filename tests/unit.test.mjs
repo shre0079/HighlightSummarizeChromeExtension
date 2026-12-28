@@ -11,7 +11,7 @@ test('manifest: least privilege, files exist', () => {
   const m = JSON.parse(read('manifest.json'));
   assert.equal(m.manifest_version, 3);
   assert.deepEqual([...m.permissions].sort(), ['activeTab', 'contextMenus', 'scripting', 'storage']);
-  assert.deepEqual([...m.host_permissions].sort(), ['https://api.deepseek.com/*', 'https://api.openai.com/*']);
+  assert.deepEqual([...m.host_permissions].sort(), ['https://api.deepseek.com/*', 'https://api.openai.com/*', 'https://chat.deepseek.com/*', 'https://chatgpt.com/*']);
   const files = [m.background.service_worker, m.options_ui.page, ...Object.values(m.icons), ...m.content_scripts.flatMap((c) => c.js)];
   for (const f of files) assert.ok(existsSync(new URL(f, ext)), f);
 });
