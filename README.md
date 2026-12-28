@@ -22,7 +22,7 @@ Click the toolbar icon to open settings.
 | | Your account (default) | API key |
 |---|---|---|
 | Needs | Being signed in to ChatGPT or DeepSeek | A key from platform.openai.com or platform.deepseek.com |
-| What happens | A small window opens with the text filled in; you press Enter | The summary appears in a panel on the page |
+| What happens | The text goes into your open chat tab (or a new tab); you press Enter | The summary appears in a panel on the page |
 | Cost | Your normal plan | Billed per use, separately from ChatGPT Plus |
 
 ## Privacy
@@ -32,6 +32,8 @@ Click the toolbar icon to open settings.
 - There is no server and no tracking.
 
 ## Limits
+
+- If the chat box already holds your own draft, it is left alone and a **Copy prompt** button appears.
 
 - Text over 30,000 characters is cut, and the panel says so.
 - It does not run on `chrome://` pages, the Chrome Web Store or Chrome's PDF viewer.
