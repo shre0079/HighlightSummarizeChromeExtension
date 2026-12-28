@@ -193,7 +193,9 @@
           finish();
           break;
         case 'opened':
-          setState({ text: `${message.label} is open in a new window with your text filled in. Press Enter there to get the summary.` });
+          setState({ text: message.reused
+            ? `Sending your text to your open ${message.label} tab. Press Enter there once it appears.`
+            : `No open ${message.label} tab was found, so a new one was opened. Press Enter there once your text appears.` });
           finish();
           break;
         case 'error':

@@ -13,11 +13,61 @@ async function loadSettings() {
   return mergeSettings(settings);
 }
 
-async function openAccountChat(provider, prompt) {
-  const win = await chrome.windows.create({ type: 'popup', url: PROVIDERS[provider].chatUrl, width: 520, height: 760 });
-  await chrome.storage.session.set({
-    [pendingKey(win.tabs[0].id)]: { prompt, expires: Date.now() + PENDING_MS },
+const chatTabKey = (provider) => `chatTab:${provider}`;
+
+// The tab we used last if it is still on the chat site, else the one looked at most recently.
+async function findChatTab(provider, incognito) {
+  const { chatUrl, skipPath } = PROVIDERS[provider];
+  const tabs = (await chrome.tabs.query({ url: `${chatUrl}*` })).filter((tab) => {
+    // A tab that is still loading for the first time has only pendingUrl.
+    const url = tab.url || tab.pendingUrl;
+    // Never move text out of a private window.
+    return Boolean(url) && tab.incognito === incognito && !skipPath.test(new URL(url).pathname);
   });
+  const key = chatTabKey(provider);
+  const remembered = (await chrome.storage.session.get(key))[key];
+  return tabs.find((tab) => tab.id === remembered)
+    ?? tabs.sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0))[0];
+}
+
+// A page that is being replaced could take the prompt with it, so wait (up to 10 s)
+// until an open tab has finished loading before saving the prompt for it.
+async function settled(tabId) {
+  for (let i = 0; i < 40; i += 1) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (tab?.status !== 'loading') return;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
+// An open tab has to be told there is a new prompt. One opened before the extension
+// was installed or reloaded has no script yet, so add it.
+async function wakeFiller(tabId) {
+  try {
+    if (await chrome.tabs.sendMessage(tabId, { type: 'fill-now' }, { frameId: 0 }) === true) return;
+  } catch {
+    // Nothing is listening.
+  }
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['filler.js'] });
+  } catch {
+    // The tab was closed or is still loading. A loading page asks for the prompt itself.
+  }
+}
+
+async function openAccountChat(provider, prompt, from) {
+  const open = await findChatTab(provider, from?.incognito ?? false);
+  if (open) await settled(open.id);
+  const tab = open ?? await chrome.tabs.create({ url: PROVIDERS[provider].chatUrl, windowId: from?.windowId });
+  await chrome.storage.session.set({
+    [pendingKey(tab.id)]: { id: crypto.randomUUID(), prompt, expires: Date.now() + PENDING_MS },
+    [chatTabKey(provider)]: tab.id,
+  });
+  if (!open) return false;
+  await chrome.tabs.update(tab.id, { active: true });
+  await chrome.windows.update(tab.windowId, { focused: true });
+  await wakeFiller(tab.id);
+  return true;
 }
 
 async function streamSummary(settings, text, signal, send) {
@@ -62,7 +112,7 @@ async function streamSummary(settings, text, signal, send) {
   }
 }
 
-async function summarize(raw, signal, send) {
+async function summarize(raw, signal, send, from) {
   const settings = await loadSettings();
   const { label } = PROVIDERS[settings.provider];
   const { text, truncated } = prepareText(raw);
@@ -70,8 +120,8 @@ async function summarize(raw, signal, send) {
   send({ type: 'start', label, truncated });
   if (signal.aborted) return;
   if (settings.mode === 'account') {
-    await openAccountChat(settings.provider, buildChatPrompt(text, settings));
-    send({ type: 'opened', label });
+    const reused = await openAccountChat(settings.provider, buildChatPrompt(text, settings), from);
+    send({ type: 'opened', label, reused });
   } else {
     await streamSummary(settings, text, signal, send);
   }
@@ -96,7 +146,7 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onMessage.addListener((message) => {
     if (started || typeof message?.text !== 'string') return;
     started = true;
-    summarize(message.text, controller.signal, send).catch(() => {
+    summarize(message.text, controller.signal, send, port.sender.tab).catch(() => {
       send({ type: 'error', message: 'Something went wrong. Try again.', needsSettings: false });
     });
   });
@@ -120,7 +170,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     });
     return true;
   }
-  if (message?.type === 'pending-done') chrome.storage.session.remove(key);
+  if (message?.type === 'pending-done') {
+    // A newer prompt may already be waiting: only clear the one that was filled.
+    chrome.storage.session.get(key).then((found) => {
+      if (found[key]?.id === message.id) chrome.storage.session.remove(key);
+    });
+  }
   return false;
 });
 

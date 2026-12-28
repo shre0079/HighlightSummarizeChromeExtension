@@ -6,6 +6,8 @@ export const PROVIDERS = {
     apiUrl: 'https://api.openai.com/v1/chat/completions',
     defaultModel: 'gpt-6-luna',
     chatUrl: 'https://chatgpt.com/',
+    // Pages that are not chats. Anything else on the site may be reused.
+    skipPath: /^\/(share|codex|gpts)(\/|$)/,
     keyUrl: 'https://platform.openai.com/api-keys',
   },
   deepseek: {
@@ -13,6 +15,7 @@ export const PROVIDERS = {
     apiUrl: 'https://api.deepseek.com/chat/completions',
     defaultModel: 'deepseek-flash',
     chatUrl: 'https://chat.deepseek.com/',
+    skipPath: /^\/share(\/|$)/,
     keyUrl: 'https://platform.deepseek.com/api_keys',
   },
 };
