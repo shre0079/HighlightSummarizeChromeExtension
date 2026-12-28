@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Highlight Summarizer settings</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main>
+    <h1><span>Highlight</span> Summarizer</h1>
+    <p>Highlight text on a page, then press Summarize. The highlighted text is sent to the provider you choose.</p>
+
+    <form id="form" novalidate>
+      <fieldset>
+        <legend>How to summarize</legend>
+        <label class="choice"><input type="radio" name="mode" value="account">
+          <span><strong>My account</strong> (no key needed). Opens ChatGPT or DeepSeek with the text filled in. You press Enter.</span></label>
+        <label class="choice"><input type="radio" name="mode" value="api">
+          <span><strong>API key</strong>. The summary appears on the page. API use is billed separately from ChatGPT Plus.</span></label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Provider</legend>
+        <label class="choice"><input type="radio" name="provider" value="chatgpt"> <span>ChatGPT</span></label>
+        <label class="choice"><input type="radio" name="provider" value="deepseek"> <span>DeepSeek</span></label>
+      </fieldset>
+
+      <label for="length">Summary length</label>
+      <select id="length">
+        <option value="short">Short (2 to 3 sentences)</option>
+        <option value="bullets">Bullet points</option>
+        <option value="detailed">Detailed</option>
+      </select>
+
+      <label for="language">Summary language</label>
+      <input id="language" type="text" placeholder="Same as the text">
+
+      <fieldset id="api-fields" hidden>
+        <legend>API keys</legend>
+        <p>Keys stay in this browser. Each one is sent only to its own provider.</p>
+
+        <label for="key-chatgpt">ChatGPT (OpenAI) API key</label>
+        <input id="key-chatgpt" type="password" autocomplete="off" spellcheck="false">
+        <a id="keylink-chatgpt" target="_blank" rel="noreferrer">Get an OpenAI key</a>
+        <label for="model-chatgpt">ChatGPT model (optional)</label>
+        <input id="model-chatgpt" type="text" spellcheck="false">
+
+        <label for="key-deepseek">DeepSeek API key</label>
+        <input id="key-deepseek" type="password" autocomplete="off" spellcheck="false">
+        <a id="keylink-deepseek" target="_blank" rel="noreferrer">Get a DeepSeek key</a>
+        <label for="model-deepseek">DeepSeek model (optional)</label>
+        <input id="model-deepseek" type="text" spellcheck="false">
+      </fieldset>
+
+      <div class="actions">
+        <button id="save" type="submit">Save</button>
+        <button id="test" type="button" hidden>Test key</button>
+      </div>
+      <p id="status" role="status"></p>
+    </form>
+  </main>
+  <script type="module" src="options.js"></script>
+</body>
+</html>
